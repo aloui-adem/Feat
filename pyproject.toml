@@ -1,0 +1,37 @@
+[project]
+name = "project"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "aloui-adem", email = "adem.aloui@insat.ucar.tn" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "aiosmtplib>=5.1.3",
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
+    "boto3>=1.44.23",
+    "fastapi[standard]>=0.165.0",
+    "greenlet>=3.5.6",
+    "jinja2>=3.1.6",
+    "pillow>=13.0.0",
+    "psycopg[binary]>=3.3.10",
+    "pwdlib[argon2]>=0.4.2",
+    "pydantic-settings>=2.16.3",
+    "pyjwt>=2.15.1",
+    "sqlalchemy>=2.1.9",
+]
+
+[project.scripts]
+project = "project:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "moto[s3]>=5.2.7",
+    "pytest>=9.2.0",
+]
