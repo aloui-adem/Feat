@@ -9,10 +9,14 @@ Engineering teams use this platform to decouple **code deployment** from **featu
 ## Screenshots
 
 ### Feature Flag Dashboard & Live SDK Simulator
-![Feature Flag Dashboard](docs/screenshots/dashboard.png)
+![Feature Flag Dashboard](docs/dashboard.png)
 
-### Workspace Onboarding & Invite Management
-![Workspace Onboarding](docs/screenshots/workspace-onboarding.png)
+### Workspace Admin & Invite Management
+![Workspace Admin](docs/admin.png)
+
+### Landing & Onboarding
+![Landing Page](docs/front.png)
+![Onboarding](docs/front2.png)
 
 ## Core Architecture & Engineering Highlights
 
