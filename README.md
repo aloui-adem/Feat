@@ -1,93 +1,91 @@
-# Feature Flag & Rollout Service
+# Feature Flag & Rollout Management Service
 
-A FastAPI and PostgreSQL service for toggling application features in real time and managing gradual percentage-based rollouts (`0–100%`) without redeploying code. Built with async SQLAlchemy, JWT authentication, and a Jinja2 admin dashboard.
+A multi-tenant feature flag and progressive delivery service built with **FastAPI**, **Async SQLAlchemy 2.0**, **PostgreSQL**, and **Alembic**.
 
-## Why This Exists
+Engineering teams use this platform to decouple **code deployment** from **feature release**—enabling gradual canary rollouts (`0%` to `100%`) using deterministic consistent hashing and instant production kill switches without redeploying application code.
 
-Deploying new features directly to 100% of users creates unnecessary release risk. This service decouples feature release from code deployment by exposing a JWT-protected REST API and server-rendered control panel to enable, disable, or gradually roll out flags per account.
+---
 
-## Quick Start
+## Core Architecture & Engineering Highlights
 
-1. **Clone and enter the project:**
-   ```bash
-   git clone [https://github.com/](https://github.com/)<your-username>/<your-repo-name>.git
-   cd <your-repo-name>
-   ```
+### 1. Multi-Tenant Workspace Isolation
+Every user belongs to an isolated **Workspace** (`Workspace` $\rightarrow$ `User` $\rightarrow$ `FeatureFlag`):
+* **Onboarding:** Users either create a new workspace (automatically generating a unique 10-character `invite_code` and promoting the creator to `admin`) or join an existing team workspace via its invite code as a `member`.
+* **Strict Tenant Scoping:** All database queries for listing, reading, modifying, and evaluating flags are filtered by `current_user.workspace_id` at the query layer, preventing cross-tenant data leakage.
 
-2. **Create a virtual environment and install dependencies:**
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # Windows: venv\Scripts\activate
-   pip install -r requirements.txt
-   ```
+### 2. Two-Layer Role-Based Access Control (RBAC)
+Permissions are enforced across both workspace management and feature flag mutations:
+* **Workspace Level:** Only workspace `admin` users can inspect workspace invite codes or delete the workspace; `member` users can view flags, create flags, evaluate flags, or leave the workspace.
+* **Resource Level:** Updating toggles/rollout sliders (`PATCH`) or deleting flags (`DELETE`) is restricted to **either the flag's original creator (`owner`) or a workspace `admin`**.
 
-3. **Set environment variables in `.env`:**
-   ```env
-   DATABASE_URL=postgresql+asyncpg://postgres:password@localhost:5432/feature_flags_db
-   SECRET_KEY=replace-with-a-long-random-secret
-   ALGORITHM=HS256
-   ACCESS_TOKEN_EXPIRE_MINUTES=30
-   ```
+### 3. Deterministic SHA-256 Rollout Engine
+Gradual rollouts (`0%`–`100%`) use deterministic hashing rather than random number generation so a user never experiences a feature flickering on and off across page reloads or devices:
 
-4. **Start the server:**
-   ```bash
-   uvicorn main:app --reload
-   ```
+$$\text{bucket} = \text{int}\big(\text{SHA-256}(\texttt{"\{flag\_key\}:\{user\_id\}"}),\; 16\big) \bmod 100$$
 
-Open `http://127.0.0.1:8000` for the admin dashboard or `http://127.0.0.1:8000/docs` for the interactive OpenAPI specification.
+1. **Master Kill Switch First:** If `is_enabled` is `False`, evaluation immediately short-circuits and returns `False` regardless of rollout percentage.
+2. **Uniform Bucketing (`0–99`):** Combining `flag_key` and `user_id` ensures uniform distribution across the `0–99` bucket space while preventing correlation between different flags (being in the first 10% for `ai-chatbot` does not put a user in the first 10% for `dark-mode`).
+3. **Monotonic Expansion:** Increasing a flag from `20%` to `50%` retains every user in buckets `0–19` and cleanly adds buckets `20–49`.
 
-## Usage Example
+### 4. Decoupled REST API + Interactive Dashboard
+* **Backend:** Pure JSON REST API secured with OAuth2 password flow and JWT bearer tokens (`PyJWT` + `pwdlib` Argon2 password hashing).
+* **Frontend:** Lightweight Jinja2 + vanilla JavaScript UI featuring instant master toggle switches, live rollout sliders, workspace onboarding/management, and a built-in **SDK Evaluate Simulator** to test `user_id` bucket assignments in real time.
 
-### 1. Authenticate to obtain a JWT token
-```bash
-curl -X POST [http://127.0.0.1:8000/api/users/login](http://127.0.0.1:8000/api/users/login) \
-  -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "username=engineer@example.com&password=yourpassword"
-```
+---
 
-### 2. Create a feature flag
-```bash
-curl -X POST [http://127.0.0.1:8000/api/flags](http://127.0.0.1:8000/api/flags) \
-  -H "Authorization: Bearer <YOUR_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "flag_key": "enable_new_checkout",
-    "description": "Gradual rollout for redesigned checkout flow",
-    "is_enabled": true,
-    "rollout_percentage": 25
-  }'
-```
+## Tech Stack
 
-### 3. Flip a flag in one request
-```bash
-curl -X PATCH [http://127.0.0.1:8000/api/flags/1/toggle](http://127.0.0.1:8000/api/flags/1/toggle) \
-  -H "Authorization: Bearer <YOUR_TOKEN>"
-```
+* **Framework:** FastAPI (Python 3.12+)
+* **Database & ORM:** PostgreSQL, SQLAlchemy 2.0 (`AsyncSession`, `asyncpg`), Alembic migrations
+* **Validation & Auth:** Pydantic v2, `PyJWT`, `pwdlib` (Argon2)
+* **Frontend:** Jinja2 templates, HTML5, CSS3, Fetch API
+* **Tooling:** `uv` package manager
 
-Example response:
-```json
-{
-  "id": 1,
-  "flag_key": "enable_new_checkout",
-  "description": "Gradual rollout for redesigned checkout flow",
-  "is_enabled": false,
-  "rollout_percentage": 25,
-  "user_id": 1
-}
-```
+---
 
-## Architecture & Scope
+## API Reference
 
-* **Database (`PostgreSQL` + `SQLAlchemy 2.0 Async`):** Two relational tables (`users` and `feature_flags`) where each flag is strictly scoped to its owning `user_id`.
-* **Validation (`Pydantic v2`):** Enforces flag key length constraints and bounds `rollout_percentage` between `0` and `100`.
-* **Authorization (`JWT`):** Only the flag owner can read, update, toggle, or delete their flags; unauthorized requests return `403 Forbidden`.
-* **Full API Reference:** Auto-generated at `/docs` (Swagger UI) and `/redoc` when the server is running.
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/users` | Public | Register a new user account |
+| `POST` | `/api/users/token` | Public | Authenticate and receive a JWT access token |
+| `POST` | `/api/workspace/create` | Authenticated | Create a workspace and promote caller to `admin` |
+| `POST` | `/api/workspace/join` | Authenticated | Join an existing workspace via 10-char `invite_code` |
+| `GET` | `/api/workspace/{id}` | Workspace `admin` | Retrieve workspace metadata and invite code |
+| `POST` | `/api/workspace/quit` | Workspace `member` | Leave current workspace |
+| `DELETE` | `/api/workspace/{id}` | Workspace `admin` | Delete workspace |
+| `GET` | `/api/posts` | Workspace Member | List all feature flags in the caller's workspace |
+| `POST` | `/api/posts` | Workspace Member | Create a new feature flag (`key`, `is_enabled`, `rollout_percentage`) |
+| `PATCH` | `/api/posts/{id}` | Flag Owner or `admin` | Toggle master kill switch or adjust rollout percentage |
+| `DELETE` | `/api/posts/{id}` | Flag Owner or `admin` | Delete a feature flag |
+| `GET` | `/api/posts/evaluate/{flag_key}` | Workspace Member | Evaluate whether `?user_id=<id>` receives the feature |
 
-### Planned V2 Roadmap
-* [ ] **Multi-Tenant Workspaces:** Introduce a `workspaces` table so multiple engineers in the same organization share flag visibility.
-* [ ] **Two-Layer RBAC:** Allow workspace `admin` users to override flags while restricting `member` users to flags they created.
-* [ ] **SDK Evaluation Endpoint:** Add `GET /api/evaluate/{flag_key}` for deterministic rollout bucket checks.
+Interactive Swagger documentation is available at `/docs` when the server is running.
 
-## License
+---
 
-MIT
+## Local Setup
+
+### 1. Clone the Repository
+
+git clone [https://github.com/](https://github.com/)<your-username>/<your-repo-name>.git
+cd <your-repo-name>`
+
+### 2. Install Dependencies
+
+uv sync
+
+### 3. Configure Environment Variables
+
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/feat
+SECRET_KEY=replace-with-a-secure-random-hex-string
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=60
+
+### 4. Run Database Migrations
+
+uv run alembic upgrade head
+
+### 5. Start the Development Server
+
+uv run fastapi dev src/project/__init__.py
