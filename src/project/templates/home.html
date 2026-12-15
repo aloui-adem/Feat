@@ -1,125 +1,265 @@
 {% extends "layout.html" %}
 {% block content %}
-  <div id ="postsContainer">
-  {% for post in posts %}
-    <article class="content-section py-3 px-4 mb-4">
-      <div class="d-flex align-items-start gap-4">
-        <img class="rounded-circle article-img flex-shrink-0"
-             src="{{ post.author.image_path }}"
-             alt="{{ post.author.username }}'s profile picture"
-             width="64"
-             height="64"
-             loading="lazy">
-        <div class="flex-grow-1">
-          <div class="article-metadata mb-2">
-            <a class="me-2"
-               href="{{ url_for('user_posts', user_id=post.author.id )}}">{{ post.author.username }}</a>
-            <small class="text-body-secondary">{{ post.date_posted.strftime("%B %d, %Y") }}</small>
-          </div>
-          <h2>
-            <a class="article-title"
-               href="{{ url_for ('post_page', post_id=post.id) }}">{{ post.title }}</a>
-          </h2>
-          <p class="article-content">{{ post.content }}</p>
-        </div>
-      </div>
-    </article>
-  {% endfor %}
+  <!-- Loading State -->
+  <div id="dashboardLoading" class="text-center py-5">
+    <div class="spinner-border text-primary" role="status"></div>
+    <p class="mt-2 text-body-secondary">Loading feature flags...</p>
   </div>
-  {% if has_more %}
-        <div class="text-center mb-4">
-            <button type="button" class="btn btn-outline-primary" id="loadMoreBtn">Load More Posts</button>
-        </div>
-    {% endif %}
+
+  <!-- Logged Out State -->
+  <div id="loggedOutBanner" class="content-section p-4 text-center d-none">
+    <h3>Feature Flag Control Plane</h3>
+    <p class="text-body-secondary">Log in or register to manage your workspace's feature flags and gradual rollouts.</p>
+    <a href="{{ url_for('login_page') }}" class="btn btn-primary me-2">Login</a>
+    <a href="{{ url_for('register_page') }}" class="btn btn-outline-primary">Register</a>
+  </div>
+
+  <!-- Active Workspace Dashboard -->
+  <div id="dashboardSection" class="d-none">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <div>
+        <h3 class="mb-0">Feature Flags</h3>
+        <small class="text-body-secondary">Toggle kill switches or adjust gradual rollout percentages in real time.</small>
+      </div>
+      <button class="btn btn-primary" type="button" data-bs-toggle="modal" data-bs-target="#createPostModal">
+        + New Flag
+      </button>
+    </div>
+
+    <div id="emptyFlagsMessage" class="content-section p-4 text-center d-none">
+      <p class="mb-2 text-body-secondary">No feature flags in this workspace yet.</p>
+      <button class="btn btn-sm btn-primary" type="button" data-bs-toggle="modal" data-bs-target="#createPostModal">
+        Create your first flag
+      </button>
+    </div>
+
+    <div id="postsContainer"></div>
+
+    <div class="text-center mb-4">
+      <button type="button" class="btn btn-outline-primary d-none" id="loadMoreBtn">Load More Flags</button>
+    </div>
+  </div>
 {% endblock content %}
+
 {% block scripts %}
-    <script id="pagination-config" type="application/json">
+<script id="pagination-config" type="application/json">
   {
-    "limit": {{ limit | tojson }},
-    "hasMore": {{ has_more | tojson }}
+    "limit": {{ limit | tojson }}
   }
 </script>
 
 <script type="module">
-  import { escapeHtml, formatDate } from '/static/js/utils.js';
+  import { escapeHtml, formatDate, getErrorMessage, showModal } from '/static/js/utils.js';
+  import { getCurrentUser, getToken } from '/static/js/auth.js';
 
   const config = JSON.parse(document.getElementById('pagination-config').textContent);
-  let currentOffset = config.limit;
   const limit = config.limit;
-  let hasMore = config.hasMore;
+  let currentOffset = 0;
+  let hasMore = false;
+  let currentUser = null;
+  let authToken = null;
 
   const postsContainer = document.getElementById('postsContainer');
   const loadMoreBtn = document.getElementById('loadMoreBtn');
 
-  // Create HTML for a single post (matching server-rendered structure)
-  function createPostHTML(post) {
+  function createFlagHTML(flag) {
+    const canModify = currentUser && (currentUser.id === flag.user_id || currentUser.role === 'admin');
+    const statusBadge = flag.is_enabled
+      ? `<span class="badge bg-success" id="badge-${flag.id}">ENABLED</span>`
+      : `<span class="badge bg-secondary" id="badge-${flag.id}">DISABLED</span>`;
+
     return `
-      <article class="content-section py-3 px-4 mb-4">
-        <div class="d-flex align-items-start gap-4">
-          <img class="rounded-circle article-img flex-shrink-0" src="${escapeHtml(post.author.image_path)}" alt="${escapeHtml(post.author.username)}'s profile picture" width="64" height="64" loading="lazy">
+      <article class="content-section py-3 px-4 mb-3" id="flag-card-${flag.id}">
+        <div class="d-flex justify-content-between align-items-start gap-3">
           <div class="flex-grow-1">
-            <div class="article-metadata mb-2">
-              <a class="me-2" href="/users/${post.author.id}/posts">${escapeHtml(post.author.username)}</a>
-              <small class="text-body-secondary">${formatDate(post.date_posted)}</small>
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <a href="/posts/${flag.id}" class="text-decoration-none">
+                <code class="fs-5 fw-bold text-primary">${escapeHtml(flag.key)}</code>
+              </a>
+              ${statusBadge}
             </div>
-            <h2>
-              <a class="article-title" href="/posts/${post.id}">${escapeHtml(post.title)}</a>
-            </h2>
-            <p class="article-content">${escapeHtml(post.content)}</p>
+            <p class="text-body-secondary mb-2">${flag.description ? escapeHtml(flag.description) : '<em>No description</em>'}</p>
+            <small class="text-body-secondary">
+              Created by <strong>${escapeHtml(flag.author.username)}</strong> on ${formatDate(flag.date_posted)}
+            </small>
           </div>
+
+          <!-- Master Kill Switch -->
+          <div class="form-check form-switch fs-5">
+            <input class="form-check-input toggle-flag-switch" type="checkbox" role="switch"
+              data-flag-id="${flag.id}" ${flag.is_enabled ? 'checked' : ''} ${canModify ? '' : 'disabled'}>
+          </div>
+        </div>
+
+        <!-- Rollout Slider -->
+        <div class="mt-3 pt-2 border-top">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <label class="form-label small mb-0">
+              Rollout Percentage: <strong id="rollout-label-${flag.id}">${flag.rollout_percentage}%</strong>
+            </label>
+            ${canModify ? `<button type="button" class="btn btn-sm btn-outline-danger delete-flag-btn" data-flag-id="${flag.id}">Delete</button>` : ''}
+          </div>
+          <input type="range" class="form-range rollout-slider" min="0" max="100"
+            value="${flag.rollout_percentage}" data-flag-id="${flag.id}" ${canModify ? '' : 'disabled'}>
+        </div>
+
+        <!-- Quick SDK Evaluation Tester -->
+        <div class="mt-2 pt-2 border-top d-flex align-items-center gap-2">
+          <input type="text" class="form-control form-control-sm" style="max-width: 200px;"
+            id="eval-user-${flag.id}" placeholder="Test user_id (e.g. alice)">
+          <button type="button" class="btn btn-sm btn-outline-secondary eval-flag-btn"
+            data-flag-id="${flag.id}" data-flag-key="${escapeHtml(flag.key)}">Evaluate</button>
+          <span class="small ms-2" id="eval-result-${flag.id}"></span>
         </div>
       </article>
     `;
   }
 
-  // Load more posts from the API
-  async function loadMorePosts() {
-    // Disable button and show loading state
-    loadMoreBtn.disabled = true;
-    loadMoreBtn.textContent = 'Loading...';
+  async function fetchFlags(append = false) {
+    if (append) {
+      loadMoreBtn.disabled = true;
+      loadMoreBtn.textContent = 'Loading...';
+    }
 
-    let errorOccurred = false;
+    const res = await fetch(`/api/posts?skip=${currentOffset}&limit=${limit}`, {
+      headers: { 'Authorization': `Bearer ${authToken}` }
+    });
 
-    try {
-      const response = await fetch(`/api/posts?skip=${currentOffset}&limit=${limit}`);
+    if (!res.ok) {
+      const err = await res.json();
+      document.getElementById('errorMessage').textContent = getErrorMessage(err);
+      showModal('errorModal');
+      return;
+    }
 
-      if (!response.ok) {
-        throw new Error('Failed to fetch posts');
+    const data = await res.json();
+    if (!append && data.posts.length === 0) {
+      document.getElementById('emptyFlagsMessage').classList.remove('d-none');
+    } else {
+      document.getElementById('emptyFlagsMessage').classList.add('d-none');
+      for (const flag of data.posts) {
+        postsContainer.insertAdjacentHTML('beforeend', createFlagHTML(flag));
       }
+    }
 
-      const data = await response.json();
+    currentOffset += data.posts.length;
+    hasMore = data.has_more;
 
-      // Append new posts to the container
-      for (const post of data.posts) {
-        postsContainer.insertAdjacentHTML('beforeend', createPostHTML(post));
-      }
-
-      // Update pagination state
-      currentOffset += data.posts.length;
-      hasMore = data.has_more;
-
-      // Hide button if no more posts
-      if (!hasMore) {
-        loadMoreBtn.classList.add('d-none');
-      }
-    } catch (error) {
-      errorOccurred = true;
-      console.error('Error loading posts:', error);
-      // Show error message and keep button enabled for retry
-      loadMoreBtn.textContent = 'Error - Click to Retry';
+    if (hasMore) {
+      loadMoreBtn.classList.remove('d-none');
       loadMoreBtn.disabled = false;
-    } finally {
-      // Re-enable button and reset text only if no error occurred
-      if (!errorOccurred && hasMore) {
-        loadMoreBtn.disabled = false;
-        loadMoreBtn.textContent = 'Load More Posts';
-      }
+      loadMoreBtn.textContent = 'Load More Flags';
+    } else {
+      loadMoreBtn.classList.add('d-none');
     }
   }
 
-  // Add click handler if button exists
-  if (loadMoreBtn) {
-    loadMoreBtn.addEventListener('click', loadMorePosts);
+  // Event delegation for toggles, sliders, evaluations, and deletes
+  postsContainer.addEventListener('change', async (e) => {
+    // 1. Toggle ON/OFF switch
+    if (e.target.classList.contains('toggle-flag-switch')) {
+      const flagId = e.target.dataset.flagId;
+      const isEnabled = e.target.checked;
+      const res = await fetch(`/api/posts/${flagId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+        body: JSON.stringify({ is_enabled: isEnabled })
+      });
+      if (res.ok) {
+        const badge = document.getElementById(`badge-${flagId}`);
+        badge.textContent = isEnabled ? 'ENABLED' : 'DISABLED';
+        badge.className = isEnabled ? 'badge bg-success' : 'badge bg-secondary';
+      } else {
+        e.target.checked = !isEnabled;
+        const err = await res.json();
+        document.getElementById('errorMessage').textContent = getErrorMessage(err);
+        showModal('errorModal');
+      }
+    }
+
+    // 2. Commit Rollout Percentage on slider release
+    if (e.target.classList.contains('rollout-slider')) {
+      const flagId = e.target.dataset.flagId;
+      const pct = parseInt(e.target.value, 10);
+      const res = await fetch(`/api/posts/${flagId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+        body: JSON.stringify({ rollout_percentage: pct })
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        document.getElementById('errorMessage').textContent = getErrorMessage(err);
+        showModal('errorModal');
+      }
+    }
+  });
+
+  // Live percentage label update while dragging slider
+  postsContainer.addEventListener('input', (e) => {
+    if (e.target.classList.contains('rollout-slider')) {
+      const flagId = e.target.dataset.flagId;
+      document.getElementById(`rollout-label-${flagId}`).textContent = `${e.target.value}%`;
+    }
+  });
+
+  // Evaluate and Delete buttons
+  postsContainer.addEventListener('click', async (e) => {
+    if (e.target.classList.contains('eval-flag-btn')) {
+      const flagId = e.target.dataset.flagId;
+      const flagKey = e.target.dataset.flagKey;
+      const userId = document.getElementById(`eval-user-${flagId}`).value.trim();
+      const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+      const res = await fetch(`/api/posts/evaluate/${encodeURIComponent(flagKey)}${query}`, {
+        headers: { 'Authorization': `Bearer ${authToken}` }
+      });
+      const resultSpan = document.getElementById(`eval-result-${flagId}`);
+      if (res.ok) {
+        const data = await res.json();
+        resultSpan.innerHTML = data.enabled
+          ? `<span class="text-success fw-bold">TRUE</span> (${escapeHtml(data.reason)})`
+          : `<span class="text-danger fw-bold">FALSE</span> (${escapeHtml(data.reason)})`;
+      }
+    }
+
+    if (e.target.classList.contains('delete-flag-btn')) {
+      const flagId = e.target.dataset.flagId;
+      if (!confirm('Delete this feature flag?')) return;
+      const res = await fetch(`/api/posts/${flagId}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${authToken}` }
+      });
+      if (res.ok) {
+        document.getElementById(`flag-card-${flagId}`).remove();
+      } else {
+        const err = await res.json();
+        document.getElementById('errorMessage').textContent = getErrorMessage(err);
+        showModal('errorModal');
+      }
+    }
+  });
+
+  loadMoreBtn.addEventListener('click', () => fetchFlags(true));
+
+  // Initialize dashboard
+  async function initDashboard() {
+    authToken = getToken();
+    currentUser = authToken ? await getCurrentUser() : null;
+    document.getElementById('dashboardLoading').classList.add('d-none');
+
+    if (!currentUser) {
+      document.getElementById('loggedOutBanner').classList.remove('d-none');
+      return;
+    }
+
+    if (!currentUser.workspace_id) {
+      window.location.href = '/workspace';
+      return;
+    }
+
+    document.getElementById('dashboardSection').classList.remove('d-none');
+    await fetchFlags(false);
   }
-    </script>
+
+  initDashboard();
+</script>
 {% endblock scripts %}

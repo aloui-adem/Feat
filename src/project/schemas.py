@@ -21,6 +21,8 @@ class UserPublic(BaseModel):
     username: str
     image_file :str | None
     image_path : str 
+    role: str
+    workspace_id: int | None
 
 class UserPrivate(UserPublic):
     email:EmailStr    
@@ -34,16 +36,20 @@ class Token(BaseModel):
     token_type :str
     
 class PostBase(BaseModel):
-    title:str =Field(min_length=3, max_length=50)
-    content:str=Field(min_length=3, max_length=400)
+    key : str = Field(min_length=3, max_length=50)
+    description : str | None = Field(default = None, max_length=400)
+    rollout_percentage : int = Field(default=0, ge=0, le=100)
+    is_enabled : bool = Field(default=False)
 
 class PostCreate(PostBase):
     pass
 
 
 class PostUpdate(BaseModel):
-    title: str|None =Field(default= None ,min_length=3, max_length=50)
-    content : str|None=Field(default = None ,min_length=3, max_length=50)
+    key: str | None = Field(default=None, min_length=3, max_length=50, pattern=r"^[a-z0-9-_]+$")
+    description: str | None = Field(default=None, max_length=400)
+    C: int | None = Field(default=None, ge=0, le=100)
+    is_enabled: bool | None = Field(default=None)
 
 
 class PostResponse(PostBase):
@@ -52,6 +58,7 @@ class PostResponse(PostBase):
     user_id:int
     date_posted: datetime
     author:UserPublic
+    workspace_id: int
 
 class PaginatedPostsResponse(BaseModel):
     posts : list[PostResponse]
@@ -76,3 +83,25 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(min_length=8)
 
 
+
+
+class Workspace(BaseModel):
+    name : str = Field(min_length=3, max_length=20)
+
+class WorkspaceCreate(Workspace):
+    pass
+
+class WorkspaceJoin(BaseModel):
+    invite_code: str = Field(min_length=10, max_length=10)
+
+
+class WorkspaceResponse(Workspace):
+    model_config = ConfigDict(from_attributes=True)
+    id : int
+    invite_code:str
+
+
+class FlagEvaluationResponse(BaseModel):
+    key: str
+    enabled: bool
+    reason: str

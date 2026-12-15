@@ -1,0 +1,189 @@
+{% extends "layout.html" %}
+{% block content %}
+<div id="workspaceLoading" class="text-center py-5">
+  <div class="spinner-border text-primary" role="status"></div>
+  <p class="mt-2 text-body-secondary">Loading workspace...</p>
+</div>
+
+<!-- State 1: User has NO workspace yet -->
+<div id="noWorkspaceSection" class="d-none">
+  <div class="alert alert-info mb-4">
+    You are not part of a workspace yet. Create one for your team or join using an invite code.
+  </div>
+
+  <div class="row g-4">
+    <!-- Create Workspace Card -->
+    <div class="col-md-6">
+      <div class="content-section p-4 h-100">
+        <h4>Create Workspace</h4>
+        <p class="text-body-secondary small">Start a new workspace and become its admin.</p>
+        <form id="createWorkspaceForm">
+          <div class="mb-3">
+            <label for="workspaceName" class="form-label">Workspace Name</label>
+            <input type="text" class="form-control" id="workspaceName" minlength="3" maxlength="20"
+              placeholder="e.g. Acme Engineering" required>
+          </div>
+          <button type="submit" class="btn btn-primary w-100">Create Workspace</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Join Workspace Card -->
+    <div class="col-md-6">
+      <div class="content-section p-4 h-100">
+        <h4>Join Workspace</h4>
+        <p class="text-body-secondary small">Enter the 10-character invite code shared by your admin.</p>
+        <form id="joinWorkspaceForm">
+          <div class="mb-3">
+            <label for="inviteCodeInput" class="form-label">Invite Code</label>
+            <input type="text" class="form-control font-monospace" id="inviteCodeInput"
+              minlength="10" maxlength="10" placeholder="10-character code" required>
+          </div>
+          <button type="submit" class="btn btn-outline-primary w-100">Join Workspace</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- State 2: User ALREADY belongs to a workspace -->
+<div id="activeWorkspaceSection" class="d-none">
+  <div class="content-section p-4">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h3 id="wsTitle" class="mb-0">Your Workspace</h3>
+      <span id="wsRoleBadge" class="badge bg-secondary text-uppercase"></span>
+    </div>
+
+    <div id="adminInviteBox" class="alert alert-secondary d-none mb-4">
+      <div class="small text-uppercase fw-bold mb-1">Team Invite Code</div>
+      <div class="d-flex align-items-center gap-2">
+        <code id="wsInviteCode" class="fs-5 user-select-all"></code>
+        <button type="button" class="btn btn-sm btn-outline-dark" id="copyCodeBtn">Copy</button>
+      </div>
+    </div>
+
+    <div class="d-flex gap-2">
+      <a href="{{ url_for('home') }}" class="btn btn-primary">Go to Feature Flags</a>
+      <button type="button" id="quitWorkspaceBtn" class="btn btn-outline-warning d-none">Quit Workspace</button>
+      <button type="button" id="deleteWorkspaceBtn" class="btn btn-outline-danger d-none">Delete Workspace</button>
+    </div>
+  </div>
+</div>
+{% endblock content %}
+
+{% block scripts %}
+<script type="module">
+  import { getCurrentUser, getToken } from '/static/js/auth.js';
+  import { getErrorMessage, showModal } from '/static/js/utils.js';
+
+  async function initWorkspacePage() {
+    const token = getToken();
+    if (!token) {
+      window.location.href = '/login';
+      return;
+    }
+
+    const user = await getCurrentUser();
+    if (!user) {
+      window.location.href = '/login';
+      return;
+    }
+
+    document.getElementById('workspaceLoading').classList.add('d-none');
+
+    if (!user.workspace_id) {
+      document.getElementById('noWorkspaceSection').classList.remove('d-none');
+      setupOnboardingForms(token);
+      return;
+    }
+
+    // Active workspace view
+    document.getElementById('activeWorkspaceSection').classList.remove('d-none');
+    const roleBadge = document.getElementById('wsRoleBadge');
+    roleBadge.textContent = user.role;
+    roleBadge.className = user.role === 'admin' ? 'badge bg-primary text-uppercase' : 'badge bg-secondary text-uppercase';
+
+    if (user.role === 'admin') {
+      document.getElementById('deleteWorkspaceBtn').classList.remove('d-none');
+      const res = await fetch(`/api/workspace/${user.workspace_id}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const ws = await res.json();
+        document.getElementById('wsTitle').textContent = ws.name;
+        document.getElementById('wsInviteCode').textContent = ws.invite_code;
+        document.getElementById('adminInviteBox').classList.remove('d-none');
+      }
+    } else {
+      document.getElementById('wsTitle').textContent = `Workspace #${user.workspace_id}`;
+      document.getElementById('quitWorkspaceBtn').classList.remove('d-none');
+    }
+
+    setupWorkspaceActions(token, user.workspace_id);
+  }
+
+  function setupOnboardingForms(token) {
+    document.getElementById('createWorkspaceForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('workspaceName').value.trim();
+      const res = await fetch('/api/workspace/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ name })
+      });
+      if (res.ok) {
+        window.location.href = '/';
+      } else {
+        const err = await res.json();
+        document.getElementById('errorMessage').textContent = getErrorMessage(err);
+        showModal('errorModal');
+      }
+    });
+
+    document.getElementById('joinWorkspaceForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const invite_code = document.getElementById('inviteCodeInput').value.trim();
+      const res = await fetch('/api/workspace/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ invite_code })
+      });
+      if (res.ok) {
+        window.location.href = '/';
+      } else {
+        const err = await res.json();
+        document.getElementById('errorMessage').textContent = getErrorMessage(err);
+        showModal('errorModal');
+      }
+    });
+  }
+
+  function setupWorkspaceActions(token, workspaceId) {
+    document.getElementById('copyCodeBtn')?.addEventListener('click', () => {
+      const code = document.getElementById('wsInviteCode').textContent;
+      navigator.clipboard.writeText(code);
+      document.getElementById('copyCodeBtn').textContent = 'Copied!';
+    });
+
+    document.getElementById('quitWorkspaceBtn')?.addEventListener('click', async () => {
+      if (!confirm('Are you sure you want to leave this workspace?')) return;
+      const res = await fetch('/api/workspace/quit', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) window.location.reload();
+    });
+
+    document.getElementById('deleteWorkspaceBtn')?.addEventListener('click', async () => {
+      if (!confirm('Delete this workspace and ALL its feature flags permanently?')) return;
+      const res = await fetch(`/api/workspace/${workspaceId}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) window.location.reload();
+    });
+  }
+
+  initWorkspacePage();
+</script>
+{% endblock scripts %}
